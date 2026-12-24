@@ -7,7 +7,7 @@ A single binary that benchmarks local AI on AMD Radeon and Ryzen AI systems runn
 The command is `aab`.
 
 ~~~sh
-cargo install amd-ai-bench --locked                # from crates.io
+cargo install --git https://github.com/luokelabs/amd-ai-bench --locked   # build from this repository
 nix run github:luokelabs/amd-ai-bench -- probe      # Nix, without installing
 nix profile install github:luokelabs/amd-ai-bench   # Nix, installed
 ~~~
