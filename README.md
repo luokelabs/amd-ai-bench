@@ -9,8 +9,8 @@ The command is `aab`.
 ~~~sh
 cargo install amd-ai-bench --locked                # from crates.io
 brew install Keith-CY/tap/amd-ai-bench             # Homebrew, on Linux or macOS
-nix run github:Keith-CY/amd-ai-bench -- probe      # Nix, without installing
-nix profile install github:Keith-CY/amd-ai-bench   # Nix, installed
+nix run github:luokelabs/amd-ai-bench -- probe      # Nix, without installing
+nix profile install github:luokelabs/amd-ai-bench   # Nix, installed
 ~~~
 
 Each [release](https://github.com/Keith-CY/amd-ai-bench/releases) also carries a static Linux x86_64 binary with a checksum. On NixOS, add the flake as an input and put `inputs.amd-ai-bench.packages.${pkgs.system}.default` in `environment.systemPackages`.
@@ -127,7 +127,7 @@ With UD-IQ4_XS on Vulkan and MTP off, decode fell from **29.28 tokens/s at 512 i
 
 ## Windows
 
-For the Qwen4 suite, download the [source ZIP](https://github.com/Keith-CY/amd-ai-bench/archive/refs/heads/main.zip), extract the entire folder to a writable location and double-click a numbered launcher. The original file names, cache locations and v3.1 protocol are preserved. Run one test at a time on AC power.
+For the Qwen4 suite, download the [source ZIP](https://github.com/luokelabs/amd-ai-bench/archive/refs/heads/main.zip), extract the entire folder to a writable location and double-click a numbered launcher. The original file names, cache locations and v3.1 protocol are preserved. Run one test at a time on AC power.
 
 | Launcher | Scope |
 | --- | --- |
