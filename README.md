@@ -1,6 +1,6 @@
 # amd-ai-bench
 
-A single binary that benchmarks local AI on AMD Radeon and Ryzen AI systems running Linux. It detects the GPU, fetches and verifies a pinned llama.cpp and model weights, measures ROCm and Vulkan side by side and writes a self-contained HTML report. Results can be added to the public board, the [AMD AI Arena](https://ezcook.de/amd-ai-bench/).
+A single binary that benchmarks local AI on AMD Radeon and Ryzen AI systems running Linux. It detects the GPU, fetches and verifies a pinned llama.cpp and model weights, measures ROCm and Vulkan side by side and writes a self-contained HTML report.
 
 ## Install
 
@@ -8,12 +8,11 @@ The command is `aab`.
 
 ~~~sh
 cargo install amd-ai-bench --locked                # from crates.io
-brew install Keith-CY/tap/amd-ai-bench             # Homebrew, on Linux or macOS
 nix run github:luokelabs/amd-ai-bench -- probe      # Nix, without installing
 nix profile install github:luokelabs/amd-ai-bench   # Nix, installed
 ~~~
 
-Each [release](https://github.com/Keith-CY/amd-ai-bench/releases) also carries a static Linux x86_64 binary with a checksum. On NixOS, add the flake as an input and put `inputs.amd-ai-bench.packages.${pkgs.system}.default` in `environment.systemPackages`.
+On NixOS, add the flake as an input and put `inputs.amd-ai-bench.packages.${pkgs.system}.default` in `environment.systemPackages`.
 
 Measuring needs Linux on an AMD machine. On other systems the tool still builds the board, shows a finished run and previews the dashboard (`aab demo`).
 
