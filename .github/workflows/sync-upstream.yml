@@ -1,0 +1,41 @@
+# Once a day, bring this fork up to date with Keith-CY/amd-ai-bench:
+# the data branches are moved forward, and upstream main is merged into main.
+# The job fails, and changes nothing, when a branch cannot be moved forward
+# or the merge conflicts with changes made here.
+name: sync-upstream
+on:
+  schedule:
+    - cron: "17 19 * * *" # 03:17 in UTC+8
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: sync-upstream
+jobs:
+  sync:
+    if: github.repository == 'luokelabs/amd-ai-bench'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/Keith-CY/amd-ai-bench.git
+          git fetch --no-tags upstream main arena-data lab-data
+      - name: Move the data branches forward
+        run: |
+          for b in arena-data lab-data; do
+            git push origin "refs/remotes/upstream/$b:refs/heads/$b"
+          done
+      - name: Merge upstream main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git merge-base --is-ancestor upstream/main HEAD; then
+            echo "main already has everything from upstream"
+            exit 0
+          fi
+          git merge --no-edit -m "Merge upstream main" upstream/main
+          git push origin HEAD:main
