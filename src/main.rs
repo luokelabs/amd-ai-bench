@@ -101,6 +101,9 @@ enum Cmd {
         /// Sizes of the memory load, in threads, comma separated; 0 for none
         #[arg(long, value_delimiter = ',', default_value = "1,2,4")]
         memory_load: Vec<u32>,
+        /// Tokens in each request's prompt
+        #[arg(long, default_value_t = pair::INPUT)]
+        input: u64,
         /// Requests per point
         #[arg(long, default_value_t = 3)]
         reps: u32,
@@ -193,7 +196,10 @@ struct RunArgs {
     /// the first three; the others run only when named: embed (embedding models, see
     /// --embed-models), quality (150 graded questions, to compare answers across backends) and
     /// sweep (the engine's benchmark at several thread counts and batch sizes, and on the CPU alone),
-    /// image (image generation with stable-diffusion.cpp, see --image-only)
+    /// image (image generation with stable-diffusion.cpp, see --image-only);
+    /// shapes (with --endpoint: the concurrency levels again with a short prompt, and with a long
+    /// prompt whose start is the same every time, in the user message and as the system message,
+    /// next to the usual new long prompt)
     #[arg(long, value_delimiter = ',')]
     tests: Vec<String>,
     /// Embedding model ids for `--tests embed`, comma separated. Default: every embedding model
@@ -563,7 +569,7 @@ fn run_endpoint(a: &RunArgs, url: &str, probe: Value, gpu: String) -> Result<()>
         target.engine = format!("{}-{c}", target.engine);
     }
     client::set_profile(target.profile.clone());
-    let unsupported: Vec<&String> = a.tests.iter().filter(|t| !["quality", "context"].contains(&t.as_str())).collect();
+    let unsupported: Vec<&String> = a.tests.iter().filter(|t| !["quality", "context", "shapes"].contains(&t.as_str())).collect();
     if !unsupported.is_empty() {
         say!("With --endpoint these tests are not run yet: {}", unsupported.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
     }
@@ -575,7 +581,7 @@ fn run_endpoint(a: &RunArgs, url: &str, probe: Value, gpu: String) -> Result<()>
     ui::start(&a.ui, ui::Theme::parse(&a.theme).context("--theme is panel, quiet or score")?, !a.no_live_text);
     let mut records: Vec<Record> = Vec::new();
     let before = records.len();
-    let mut cell = endpoint::measure(&target, &a.preset.plan(), &gpu, !a.no_concurrency, a.tests.iter().any(|t| t == "quality"), (a.tests.iter().any(|t| t == "context") || a.preset == Preset::Standard).then_some(a.max_context), &out.join("logs"), &mut records);
+    let mut cell = endpoint::measure(&target, &a.preset.plan(), &gpu, !a.no_concurrency, a.tests.iter().any(|t| t == "quality"), (a.tests.iter().any(|t| t == "context") || a.preset == Preset::Standard).then_some(a.max_context), a.tests.iter().any(|t| t == "shapes"), &out.join("logs"), &mut records);
     cell["request_records"] = json!([before, records.len()]);
     let doc = json!({
         "schema": "radeon-bench/result/1",
@@ -602,7 +608,7 @@ fn endpoint_cell(a: &RunArgs, url: &str, gpu: &str, out: &Path, index: usize, to
     say!("\n{} on {}", target.shown(), target.engine);
     client::set_profile(target.profile.clone());
     let before = records.len();
-    let mut cell = endpoint::measure_as(&target, &a.preset.plan(), gpu, !a.no_concurrency, a.tests.iter().any(|t| t == "quality"), (a.tests.iter().any(|t| t == "context") || a.preset == Preset::Standard).then_some(a.max_context), &out.join("logs"), records, (index, total));
+    let mut cell = endpoint::measure_as(&target, &a.preset.plan(), gpu, !a.no_concurrency, a.tests.iter().any(|t| t == "quality"), (a.tests.iter().any(|t| t == "context") || a.preset == Preset::Standard).then_some(a.max_context), a.tests.iter().any(|t| t == "shapes"), &out.join("logs"), records, (index, total));
     client::set_profile(client::Profile::default());
     cell["request_records"] = json!([before, records.len()]);
     Ok(cell)
@@ -922,7 +928,7 @@ fn main() -> Result<()> {
             fs::write(folder.join("report.html"), report::render(&doc))?;
             println!("{}", folder.join("report.html").display());
         }
-        Cmd::Pair { first, second, names, models, memory_load, reps, lock, out } => {
+        Cmd::Pair { first, second, names, models, memory_load, input, reps, lock, out } => {
             if names.len() != 2 || names[0] == names[1] {
                 bail!("--names takes two different names");
             }
@@ -933,7 +939,7 @@ fn main() -> Result<()> {
             let _locks = engine::exclusive(&lock)?;
             println!("{}: {} on {}\n{}: {} on {}", names[0], a.shown(), a.engine, names[1], b.shown(), b.engine);
             let loads: Vec<u32> = memory_load.into_iter().filter(|&k| k > 0).collect();
-            let mut doc = pair::run(&a, &b, (&names[0], &names[1]), &loads, reps)?;
+            let mut doc = pair::run(&a, &b, (&names[0], &names[1]), &loads, input, reps)?;
             doc["tool"] = json!({"name": env!("CARGO_PKG_NAME"), "version": env!("CARGO_PKG_VERSION")});
             doc["started_utc"] = json!(utc_now());
             fs::write(out.join("pair.json"), serde_json::to_string_pretty(&doc)?)?;
