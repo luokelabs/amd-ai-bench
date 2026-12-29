@@ -33,6 +33,8 @@ pub struct Target {
     pub engine: String,
     pub version: Option<String>,
     pub model: String,
+    /// How the tool started the server, when it did (`--loom`): part of what was measured.
+    pub server: Option<Value>,
 }
 
 impl Target {
@@ -182,15 +184,15 @@ pub fn discover(url: &str, model: Option<&str>, name: Option<&str>) -> Result<Ta
             engine.push_str("-rocm");
         }
     }
-    // FastFlowLM 1.0.17 honours these two: without them it thinks before it answers and stops
-    // a reply where the model ends it, so replies are not of the asked length.
-    let keep = if engine.starts_with("fastflowlm") { vec!["ignore_eos", "chat_template_kwargs"] } else { Vec::new() };
+    // FastFlowLM 1.0.17 and Loom honour these two: without them the model thinks before it
+    // answers and a reply stops where the model ends it, so replies are not of the asked length.
+    let keep = if engine.starts_with("fastflowlm") || engine.starts_with("loom") { vec!["ignore_eos", "chat_template_kwargs"] } else { Vec::new() };
     let engine = name.map_or(engine, |n| n.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')).take(24).collect::<String>().to_lowercase());
     if engine.is_empty() {
         bail!("--endpoint-name needs letters or digits");
     }
     let generic = engine != "llama.cpp";
-    Ok(Target { port, profile: Profile { prefix, model: Some(model.clone()), generic, keep }, engine, version, model })
+    Ok(Target { port, profile: Profile { prefix, model: Some(model.clone()), generic, keep }, engine, version, model, server: None })
 }
 
 /// `pairs` word-and-number pairs behind a first line no other request shares.
@@ -311,6 +313,16 @@ pub fn judge_long(mut r: Record, input: u64) -> Record {
 /// An "again" wait under this share of the first wait means the server reused what it had read.
 pub const REUSED_BELOW: f64 = 0.2;
 
+/// A server that drafts tokens (an MTP head) writes faster the more of them it keeps: record how
+/// many it drafted and what share it kept, when it says.
+pub fn note_drafts(cell: &mut Value, ok: &[&Record]) {
+    let (drafted, accepted) = ok.iter().fold((0u64, 0u64), |(d, a), r| (d + r.server_draft_n.unwrap_or(0), a + r.server_draft_accepted.unwrap_or(0)));
+    if drafted > 0 {
+        cell["evidence"]["drafted_tokens"] = json!(drafted);
+        cell["evidence"]["draft_accepted_share"] = json!((accepted as f64 / drafted as f64 * 1000.0).round() / 1000.0);
+    }
+}
+
 /// One long input per size, sent a first time, then again unchanged, then as the start of a chat
 /// that goes on for one more turn. A server we did not start cannot be told to forget a prompt,
 /// so every first send uses a prompt no request has used before. The second send and the
@@ -390,10 +402,15 @@ fn long_input(t: &Target, sizing: &Sizing, context: Option<u64>, cap: u64, tag: 
 }
 
 pub fn identity(t: &Target, gpu: &str) -> Value {
-    json!({
+    let mut id = json!({
         "kind": "endpoint", "gpu": gpu, "engine": t.engine, "engine_version": t.version, "model": t.shown(),
         "loopback": true, "temperature": TEMPERATURE, "seed": SEED, "input_tolerance": INPUT_TOLERANCE,
-    })
+    });
+    // Other options make another cell; a server the user started has none recorded.
+    if let Some(server) = &t.server {
+        id["server"] = server.clone();
+    }
+    id
 }
 
 pub fn digest(id: &Value) -> String {
@@ -579,6 +596,7 @@ pub fn measure_as(t: &Target, plan: &Plan, gpu: &str, concurrency: bool, with_qu
         cell["evidence"]["largest_cached_tokens"] = json!(ok.iter().filter_map(|r| r.server_cache_n).max());
         cell["evidence"]["engine_generate_tokens_per_second"] = json!(median(|r| r.server_decode_tps));
         cell["evidence"]["engine_read_tokens_per_second"] = json!(median(|r| r.server_prefill_tps));
+        note_drafts(&mut cell, &ok);
         window = Some((began, recording.elapsed().as_secs_f64(), mine.iter().filter(|r| r.ok).filter_map(|r| r.output_sequence_length).sum()));
         records.extend(mine);
 
@@ -600,7 +618,10 @@ pub fn measure_as(t: &Target, plan: &Plan, gpu: &str, concurrency: bool, with_qu
                 crate::say!("  {tag} {level} client(s): {:.1} tokens/s in total", agg.output_token_throughput.unwrap_or(0.0));
                 best = best.max(agg.output_token_throughput.unwrap_or(0.0));
                 crate::ui::sub(&row, &format!("{:.1}", agg.output_token_throughput.unwrap_or(0.0)));
-                levels.insert(level.to_string(), json!({"status": "complete", "aggregate": agg, "interactive_good_fraction": metrics::good_fraction(&refs, &metrics::standard())}));
+                let mut entry = load::outcome(&rows);
+                entry["aggregate"] = serde_json::to_value(&agg).unwrap_or(Value::Null);
+                entry["interactive_good_fraction"] = json!(metrics::good_fraction(&refs, &metrics::standard()));
+                levels.insert(level.to_string(), entry);
                 records.extend(rows.into_iter().map(|mut r| {
                     r.tier = Some(format!("{inp}/{out}"));
                     r.cell = Some(label.clone());
@@ -655,6 +676,9 @@ pub fn measure_as(t: &Target, plan: &Plan, gpu: &str, concurrency: bool, with_qu
         cell["efficiency"] = sensors::efficiency(&samples, (from, to), tokens, cell["single"]["2048/256"]["output_token_throughput_per_user"]["median"].as_f64());
     }
     cell["score"] = json!(crate::score::cell(&cell));
+    if let Some((_, why)) = crate::score::failed_eight(&cell) {
+        cell["score_note"] = json!(why);
+    }
     match outcome {
         Ok(()) => cell["status"] = json!("complete"),
         Err(e) => {
@@ -734,6 +758,9 @@ mod tests {
                     let prompt = req["messages"][0]["content"].as_str().unwrap();
                     let (input, n) = (prompt.split_whitespace().count() * 3 / 2 + 9, req["max_tokens"].as_u64().unwrap());
                     s.write_all(b"HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n\r\n").unwrap();
+                    // Every prompt takes the same time to read. Long enough that a send which the
+                    // machine happens to delay is not taken for a later one being reused.
+                    std::thread::sleep(Duration::from_millis(10));
                     for _ in 0..n {
                         s.write_all(format!("data: {}\n\n", json!({"choices": [{"delta": {"content": "x"}}]})).as_bytes()).unwrap();
                         s.flush().unwrap();

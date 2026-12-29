@@ -7,6 +7,7 @@
 use crate::{engine, registry, report};
 #[path = "arena_site.rs"]
 mod site;
+pub use site::SECTION;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -122,6 +123,9 @@ pub fn validate(doc: &Value) -> Result<()> {
         if c["tensors_on_gpu"].is_object() || c["identity"]["server"]["tensors_on_gpu"].is_string() {
             bail!("{name}: measured with --tensors-on-gpu; the arena compares the engine's own placement");
         }
+        if c["identity"]["server"]["draft"].is_object() {
+            bail!("{name}: measured with --draft-mtp; the arena compares the fixed configuration, which drafts nothing");
+        }
         if c["status"] == "failed" {
             if c["failure"].as_str().map_or(true, str::is_empty) {
                 bail!("{name}: a failed cell must say why");
@@ -191,7 +195,10 @@ fn facts(doc: &Value, c: &Value) -> Value {
     let join = |parts: &[Option<String>]| Some(parts.iter().flatten().cloned().collect::<Vec<_>>().join(" · ")).filter(|t| !t.is_empty());
     let gib = |v: &Value| v.as_f64().map(|b| format!("{:.1} GiB", b / (1u64 << 30) as f64));
     let list = |v: &Value| Some(v.as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).filter(|t| !t.is_empty());
-    let caveats: Vec<&str> = e["fused_ops"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).filter(|m| m.contains("disabled") || m.contains("device CPU")).collect();
+    let mut caveats: Vec<String> = e["fused_ops"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).filter(|m| m.contains("disabled") || m.contains("device CPU")).map(str::to_string).collect();
+    if let Some((_, why)) = crate::score::failed_eight(c) {
+        caveats.push(why);
+    }
     json!({
         "system": join(&[s(&sys["vendor"]), s(&sys["product"])]).map(|t| t.replace(" · ", " ")),
         "bios": join(&[s(&sys["bios_version"]), s(&sys["bios_date"])]),
@@ -245,9 +252,13 @@ fn flag_outliers(rows: &mut [Value]) {
     }
 }
 
-/// Read every *.json in `input`, write index.html, machines.html, compare.html, data.json and one
-/// report page per run.
+/// Read every *.json in `input` and write the site to `output`: the board in its section folder
+/// (index.html, machines.html, compare.html, data.json and one report page per run), the landing
+/// page at the top, and a page at each address the board had before it moved into its folder,
+/// which sends the reader on.
 pub fn build(input: &Path, output: &Path) -> Result<(usize, Vec<String>)> {
+    let root = output;
+    let output = &output.join(site::SECTION);
     fs::create_dir_all(output.join("runs"))?;
     let verified: Vec<String> = fs::read_to_string(input.join("verified.txt")).unwrap_or_default().lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
     let mut files: Vec<_> = fs::read_dir(input)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
@@ -335,7 +346,20 @@ pub fn build(input: &Path, output: &Path) -> Result<(usize, Vec<String>)> {
     fs::write(output.join("index.html"), site::index(&rows, &failed, accepted))?;
     fs::write(output.join("machines.html"), site::machines(&rows, &failed))?;
     fs::write(output.join("compare.html"), site::compare(&rows))?;
-    fs::write(output.join("data.json"), serde_json::to_string_pretty(&json!({"ranked_tier": RANKED_TIER, "rows": rows, "failed": failed}))?)?;
+    let data = serde_json::to_string_pretty(&json!({"ranked_tier": RANKED_TIER, "rows": rows, "failed": failed}))?;
+    fs::write(output.join("data.json"), &data)?;
+    fs::write(root.join("index.html"), site::landing(&rows))?;
+    // The board was at the top of the site until it moved into its folder. Links to it still work.
+    fs::write(root.join("data.json"), &data)?;
+    fs::create_dir_all(root.join("runs"))?;
+    fs::create_dir_all(root.join("interference"))?;
+    for page in ["machines.html", "compare.html"] {
+        fs::write(root.join(page), site::moved(&format!("{}/{page}", site::SECTION)))?;
+    }
+    fs::write(root.join("interference/index.html"), site::moved(&format!("../{}/interference/", site::SECTION)))?;
+    for page in &pages {
+        fs::write(root.join("runs").join(format!("{page}.html")), site::moved(&format!("../{}/runs/{page}.html", site::SECTION)))?;
+    }
     Ok((accepted, rejected))
 }
 
@@ -401,10 +425,10 @@ mod tests {
         fs::write(input.join(file_name(&own)), own.to_string()).unwrap();
         let (accepted, rejected) = build(&input, &output).unwrap();
         assert_eq!((accepted, rejected.len()), (1, 0), "{rejected:?}");
-        let index = fs::read_to_string(output.join("index.html")).unwrap();
+        let index = fs::read_to_string(output.join("amd/index.html")).unwrap();
         assert!(index.contains("brand-new-model:latest") && index.contains("55.0"));
         assert!(!index.to_lowercase().contains("unverified") && !index.contains("external_engine"));
-        let data = fs::read_to_string(output.join("data.json")).unwrap();
+        let data = fs::read_to_string(output.join("amd/data.json")).unwrap();
         assert!(data.contains("ollama 0.9.9"));
         let _ = fs::remove_dir_all(&dir);
     }
@@ -429,11 +453,11 @@ mod tests {
         let (accepted, rejected) = build(&input, &output).unwrap();
         assert_eq!((accepted, rejected.len()), (2, 2));
         assert!(rejected.iter().any(|r| r.starts_with("renamed.json") && r.contains("must keep the name")), "{rejected:?}");
-        let html = fs::read_to_string(output.join("index.html")).unwrap();
+        let html = fs::read_to_string(output.join("amd/index.html")).unwrap();
         assert!(html.find("55.5").unwrap() < html.find("40.0").unwrap(), "faster run ranks first");
         assert!(html.contains("out_of_memory") && html.contains("120 t/s with 8 users") && html.matches("verified</span>").count() == 1);
         assert!(html.contains("Radeon &lt;8050S&gt;") && !html.contains("<8050S>"));
-        assert!(output.join("runs/20261221T000000Z-abcdx.html").is_file(), "page name is reduced to safe characters");
+        assert!(output.join("amd/runs/20261221T000000Z-abcdx.html").is_file(), "page name is reduced to safe characters");
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -447,11 +471,35 @@ mod tests {
         doc["probe"]["system"]["product"] = json!("</script><script>alert(2)</script>");
         fs::write(input.join(file_name(&doc)), doc.to_string()).unwrap();
         assert_eq!(build(&input, &output).unwrap().0, 1);
-        for page in ["index.html", "machines.html", "compare.html"] {
+        for page in ["index.html", "amd/index.html", "amd/machines.html", "amd/compare.html"] {
             let html = fs::read_to_string(output.join(page)).unwrap();
             assert!(!html.contains("<img src=x") && !html.contains("alert(2)</script>") && !html.contains("<script>alert"), "{page}");
             assert!(html.contains("onerror") && html.matches("<script").count() <= 3, "{page}: text is kept, as text");
         }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_board_sits_below_the_landing_page_and_old_addresses_lead_to_it() {
+        let dir = std::env::temp_dir().join(format!("rb-arena-l-{}", std::process::id()));
+        let (input, output) = (dir.join("in"), dir.join("out"));
+        fs::create_dir_all(&input).unwrap();
+        let doc = sample(40.0);
+        fs::write(input.join(file_name(&doc)), doc.to_string()).unwrap();
+        assert_eq!(build(&input, &output).unwrap().0, 1);
+        let landing = fs::read_to_string(output.join("index.html")).unwrap();
+        assert!(landing.contains("<title>Lapla Arena</title>") && landing.contains("href=\"amd/index.html\"") && landing.contains("40.0"));
+        assert!(landing.contains("url(amd/fonts/schibsted-grotesk.woff2)") && output.join("amd/fonts/schibsted-grotesk.woff2").is_file());
+        let board = fs::read_to_string(output.join("amd/index.html")).unwrap();
+        assert!(board.contains("href=\"../index.html\"") && board.contains("url(fonts/schibsted-grotesk.woff2)"), "the board leads back to the landing page");
+        let page = fs::read_dir(output.join("amd/runs")).unwrap().next().unwrap().unwrap().file_name().into_string().unwrap();
+        let report = fs::read_to_string(output.join("amd/runs").join(&page)).unwrap();
+        assert!(report.contains("url(../fonts/schibsted-grotesk.woff2)") && report.contains("href=\"../compare.html\"") && !report.contains("<script"));
+        for (old, new) in [("machines.html", "amd/machines.html"), ("compare.html", "amd/compare.html"), ("interference/index.html", "../amd/interference/"), (&format!("runs/{page}"), &format!("../amd/runs/{page}"))] {
+            let html = fs::read_to_string(output.join(old)).unwrap();
+            assert!(html.contains(&format!("url={new}\"")) && html.contains(&format!("location.replace(\"{new}\"+location.hash)")), "{old}");
+        }
+        assert_eq!(fs::read(output.join("data.json")).unwrap(), fs::read(output.join("amd/data.json")).unwrap());
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -473,6 +521,12 @@ mod tests {
         let mut failed = sample(40.0);
         failed["cells"][0] = json!({"model": "qwen3-8b-q4", "backend": "vulkan", "status": "failed", "failure": "unsupported", "identity": {"server": {"tensors_on_gpu": "x"}}});
         assert!(validate(&failed).unwrap_err().to_string().contains("--tensors-on-gpu"));
+        // So are cells that drafted tokens, for the same reason.
+        let mut drafted = sample(40.0);
+        drafted["cells"][0]["engine_source"] = json!("user");
+        drafted["cells"][0]["backend"] = json!("llamacpp-b13990-rocm");
+        drafted["cells"][0]["identity"]["server"]["draft"] = json!({"name": "mtp.gguf", "size": 1, "sha256": "c"});
+        assert!(validate(&drafted).unwrap_err().to_string().contains("--draft-mtp"));
     }
 
     #[test]
@@ -499,7 +553,7 @@ mod tests {
         let (accepted, rejected) = build(&input, &output).unwrap();
         assert_eq!(accepted, 1, "{rejected:?}");
         assert!(rejected.iter().any(|r| r.contains("edited") && r.contains("the submission says 55")) && rejected.iter().any(|r| r.contains("swapped") && r.contains("not the ones")), "{rejected:?}");
-        let html = fs::read_to_string(output.join("index.html")).unwrap();
+        let html = fs::read_to_string(output.join("amd/index.html")).unwrap();
         assert_eq!(html.matches("reproducible</span>").count(), 1);
         let _ = fs::remove_dir_all(dir);
     }
