@@ -2,6 +2,12 @@
 # the data branches are moved forward, and upstream main is merged into main.
 # The job fails, and changes nothing, when a branch cannot be moved forward
 # or the merge conflicts with changes made here.
+#
+# The pushes are made with the first of these that is set: a deploy key of this repository with
+# write access (secret SYNC_DEPLOY_KEY), a personal access token that may write contents and
+# workflows here (secret SYNC_TOKEN), the workflow's own token. GitHub refuses a push from the
+# workflow's own token when it brings a change to a file under .github/workflows, so with
+# neither secret the job fails whenever upstream changed a workflow.
 name: sync-upstream
 on:
   schedule:
@@ -20,6 +26,8 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+          ssh-key: ${{ secrets.SYNC_DEPLOY_KEY }}
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
       - name: Fetch upstream
         run: |
           git remote add upstream https://github.com/Keith-CY/amd-ai-bench.git
